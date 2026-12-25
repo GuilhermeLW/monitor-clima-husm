@@ -1,27 +1,43 @@
-name: Monitor Climático HUSM 24h
+name: Monitor Climático HUSM (24h)
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: '*/15 * * * *'
   workflow_dispatch:
     inputs:
       simular_alerta:
-        description: "Simular alerta no Telegram (teste)"
+        description: 'Enviar alerta de teste no Telegram?'
         required: false
-        default: false
+        default: 'false'
         type: boolean
 
+permissions:
+  contents: write
+
 jobs:
-  checar:
+  monitorar:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Baixar repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Executar monitoramento
+          python-version: '3.11'
+
+      - name: Executar Monitor HUSM e gerar status_sbsm.json
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          SIMULAR_ALERTA: ${{ inputs.simular_alerta }}
-        run: python monitor_husm.py
+          SIMULAR_ALERTA: ${{ github.event.inputs.simular_alerta || 'false' }}
+        run: python3 monitor_husm.py
+
+      - name: Publicar status_sbsm.json no GitHub Pages
+        run: |
+          if [ -f status_sbsm.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add status_sbsm.json
+            git diff --staged --quiet || (git commit -m "chore: atualiza leitura real SBSM" && git push)
+          fi
