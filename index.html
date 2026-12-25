@@ -329,26 +329,46 @@
       <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <h2 class="text-base font-bold text-white">Mapa de Radar Meteorológico — Região Central do RS</h2>
+            <h2 class="text-base font-bold text-white">Mapa de Radar Meteorológico — Santa Maria / Camobi</h2>
             <p class="text-xs text-slate-400 mt-0.5">
-              Camadas de precipitação em tempo real via <a href="https://www.rainviewer.com/br/weather-radar-map-live.html" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline">RainViewer</a> (últimas 2 horas) sobre mapa base ArcGIS.
+              Alterne entre o <strong>Radar + Raios do Windy</strong> (recomendado para tempo real) e o <strong>RainViewer</strong> (últimas 2h).
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button id="btnRadarPlay" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition cursor-pointer">
-              <i data-lucide="play" class="w-3.5 h-3.5"></i>
-              <span id="btnRadarPlayLabel">Animar (2h)</span>
-            </button>
-            <button id="btnRadarPrev" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer">&lt; Anterior</button>
-            <button id="btnRadarNext" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer">Próximo &gt;</button>
-            <span id="radarTimeBadge" class="px-2.5 py-1 rounded-lg text-xs font-mono bg-slate-950 border border-slate-800 text-sky-300">--:--</span>
+            <div class="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5">
+              <button id="btnSourceWindy" type="button" class="px-3 py-1.5 rounded-md text-xs font-semibold bg-sky-600 text-white transition cursor-pointer">Windy (Radar + Raios)</button>
+              <button id="btnSourceRainViewer" type="button" class="px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-slate-200 transition cursor-pointer">RainViewer (2h)</button>
+            </div>
+            <div id="rainViewerControls" class="hidden flex-wrap items-center gap-2">
+              <button id="btnRadarPlay" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition cursor-pointer">
+                <i data-lucide="play" class="w-3.5 h-3.5"></i>
+                <span id="btnRadarPlayLabel">Animar (2h)</span>
+              </button>
+              <button id="btnRadarPrev" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer">&lt; Anterior</button>
+              <button id="btnRadarNext" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer">Próximo &gt;</button>
+              <span id="radarTimeBadge" class="px-2.5 py-1 rounded-lg text-xs font-mono bg-slate-950 border border-slate-800 text-sky-300">--:--</span>
+            </div>
           </div>
         </div>
 
-        <div id="radarMap" class="w-full rounded-xl overflow-hidden border border-slate-800 bg-slate-950" style="height: 440px;"></div>
+        <!-- Windy Live Embed (Default) -->
+        <div id="windyContainer" class="w-full rounded-xl overflow-hidden border border-slate-800 bg-slate-950" style="height: 460px;">
+          <iframe
+            id="windyIframe"
+            title="Windy Radar Santa Maria RS"
+            width="100%"
+            height="100%"
+            src="https://embed.windy.com/embed2.html?lat=-29.711&lon=-53.715&detailLat=-29.711&detailLon=-53.715&zoom=10&level=surface&overlay=radar&product=radar&menu=&message=true&marker=true&calendar=now&pressure=&type=map&location=coordinates&detail=&metricWind=km%2Fh&metricTemp=%C2%B0C&radarRange=-1"
+            frameborder="0"
+            loading="lazy"
+          ></iframe>
+        </div>
+
+        <!-- RainViewer Leaflet Map (Secondary) -->
+        <div id="radarMap" class="hidden w-full rounded-xl overflow-hidden border border-slate-800 bg-slate-950" style="height: 460px;"></div>
 
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-          <div class="flex items-center gap-3 text-xs text-slate-300">
+          <div id="rainViewerOpacityWrap" class="hidden items-center gap-3 text-xs text-slate-300">
             <label for="radarOpacity" class="whitespace-nowrap">Opacidade do radar:</label>
             <input id="radarOpacity" type="range" min="20" max="95" value="75" class="w-32 accent-sky-500 cursor-pointer" />
             <span id="radarOpacityVal" class="font-mono text-slate-400">75%</span>
@@ -809,34 +829,38 @@
         }
       }
 
-      // Risk Evaluation Engine
+      // Risk Evaluation Engine (Regras revisadas: CAPE >= 2500 Atenção, Calor Severo >= 37/38°C)
       function evaluatePoint(p, th) {
         const reasons = [];
         let level = 'normal'; // normal | attention | critical
 
         const isThunder = [95, 96, 97, 99].includes(p.weather_code);
         const isHailCode = [96, 99].includes(p.weather_code);
-        const isSevereCape = (p.cape || 0) >= th.cape && (p.precipitation > 0.5 || isThunder || (p.wind_gusts_10m || 0) >= 45);
+        const isSevereCape = (p.cape || 0) >= th.cape && (p.precipitation > 0.5 || isThunder || (p.wind_gusts_10m || 0) >= 40);
+        const isHighCapeWatch = !isSevereCape && !isHailCode && (p.cape || 0) >= 2500;
 
         const stormActive = isThunder || (p.precipitation || 0) >= th.rain;
         const hailActive = isHailCode || isSevereCape;
         const windActive = (p.wind_gusts_10m || 0) >= th.wind;
         const heatActive = (p.temperature_2m || 0) >= th.temp || (p.apparent_temperature || 0) >= th.temp;
+        const heatSevere = (p.temperature_2m || 0) >= Math.max(37, th.temp + 3) || (p.apparent_temperature || 0) >= Math.max(38, th.temp + 4);
 
         if (stormActive) {
           reasons.push(isThunder ? describeWMO(p.weather_code) : `Chuva forte (${p.precipitation.toFixed(1)} mm/h)`);
         }
         if (hailActive) {
           reasons.push(isHailCode ? `Granizo previsto (${describeWMO(p.weather_code)})` : `Risco de granizo (CAPE ${Math.round(p.cape)} J/kg)`);
+        } else if (isHighCapeWatch) {
+          reasons.push(`Atmosfera muito instável (CAPE ${Math.round(p.cape)} J/kg)`);
         }
         if (windActive) {
           reasons.push(`Rajadas de vento (${Math.round(p.wind_gusts_10m)} km/h)`);
         }
         if (heatActive) {
-          reasons.push(`Calor extremo (${p.temperature_2m.toFixed(1)}°C / sensação ${p.apparent_temperature.toFixed(1)}°C)`);
+          reasons.push(`${heatSevere ? 'Calor severo' : 'Calor extremo'} (${p.temperature_2m.toFixed(1)}°C / sensação ${p.apparent_temperature.toFixed(1)}°C)`);
         }
 
-        if (hailActive || isThunder || (p.wind_gusts_10m || 0) >= th.wind + 15 || (p.precipitation || 0) >= th.rain * 1.5) {
+        if (hailActive || isThunder || heatSevere || (p.wind_gusts_10m || 0) >= th.wind + 15 || (p.precipitation || 0) >= th.rain * 1.5) {
           level = 'critical';
         } else if (reasons.length > 0) {
           level = 'attention';
@@ -847,8 +871,10 @@
           reasons,
           stormActive,
           hailActive,
+          hailWatch: isHighCapeWatch,
           windActive,
-          heatActive
+          heatActive,
+          heatSevere
         };
       }
 
@@ -911,9 +937,56 @@
         lucide.createIcons();
       }
 
+      // Fetch real SBSM (Base Aérea de Santa Maria - Camobi) JSON published by GitHub Actions
+      async function fetchSbsmStatus() {
+        const sbsmUrl = `https://guilhermelw.github.io/monitor-clima-husm/status_sbsm.json?t=${Date.now()}`;
+        try {
+          const res = await fetch(sbsmUrl, { cache: 'no-store' });
+          if (!res.ok) return null;
+          const json = await res.json();
+          if (!json || !json.available) return null;
+          if (json.updated_at_iso) {
+            const ageMs = Date.now() - Date.parse(json.updated_at_iso);
+            if (!Number.isNaN(ageMs) && ageMs > 90 * 60 * 1000) {
+              return null; // Stale (> 90 min)
+            }
+          }
+          return json;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function applySbsmOverride(data, sbsm) {
+        if (!data || !data.current || !sbsm || !sbsm.available) return false;
+        const c = data.current;
+        if (typeof sbsm.temp_c === 'number') c.temperature_2m = sbsm.temp_c;
+        if (typeof sbsm.humidity_pct === 'number') c.relative_humidity_2m = Math.round(sbsm.humidity_pct);
+        if (typeof sbsm.apparent_c === 'number') c.apparent_temperature = sbsm.apparent_c;
+        if (typeof sbsm.wind_kmh === 'number') c.wind_speed_10m = sbsm.wind_kmh;
+        if (typeof sbsm.gust_kmh === 'number') {
+          c.wind_gusts_10m = Math.max(sbsm.gust_kmh, typeof sbsm.wind_kmh === 'number' ? sbsm.wind_kmh : 0);
+        }
+        if (sbsm.has_hail) {
+          c.weather_code = 99;
+          c.precipitation = Math.max(c.precipitation || 0, sbsm.estimated_rain_mmh || 20);
+        } else if (sbsm.has_thunder) {
+          c.weather_code = 95;
+          c.precipitation = Math.max(c.precipitation || 0, sbsm.estimated_rain_mmh || 15);
+        } else if (sbsm.heavy_rain) {
+          c.weather_code = 65;
+          c.precipitation = Math.max(c.precipitation || 0, sbsm.estimated_rain_mmh || 35);
+        } else if (sbsm.has_rain) {
+          c.weather_code = 63;
+          c.precipitation = Math.max(c.precipitation || 0, sbsm.estimated_rain_mmh || 10);
+        }
+        return true;
+      }
+
       // Fetch Live Open-Meteo Data (with 1 automatic retry)
       async function fetchLiveWeather(isRetry = false) {
         fetchInmetAlerts();
+        const sbsmPromise = fetchSbsmStatus();
         const url = `https://api.open-meteo.com/v1/forecast?latitude=${SANTA_MARIA.lat}&longitude=${SANTA_MARIA.lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_gusts_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_gusts_10m,cape&timezone=America%2FSao_Paulo&forecast_days=3`;
 
         let data;
@@ -938,12 +1011,15 @@
           return;
         }
 
+        const sbsm = await sbsmPromise;
+        const sbsmApplied = applySbsmOverride(data, sbsm);
+        state.sbsmStatus = sbsmApplied ? sbsm : null;
         state.realWeatherData = JSON.parse(JSON.stringify(data));
         state.weatherData = data;
         state.isSimulated = false;
         state.simType = null;
         hideBanner();
-        updateSourceBadge(true);
+        updateSourceBadge(true, sbsmApplied ? 'Ao vivo (SBSM Camobi + Open-Meteo)' : 'Ao vivo (Open-Meteo)');
         try {
           renderAll(true);
         } catch (renderErr) {
@@ -1052,7 +1128,7 @@
         const badge = document.getElementById('dataSourceBadge');
         if (isLive) {
           badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
-          badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Ao vivo (Open-Meteo)';
+          badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> ${escapeHtml(label || 'Ao vivo (Open-Meteo)')}`;
         } else {
           badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30';
           badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span> ${escapeHtml(label || 'Simulação')}`;
@@ -1143,7 +1219,10 @@
           overallSubtext.textContent = 'Nenhum dos 4 limiares de risco está sendo ultrapassado no momento.';
         }
 
-        document.getElementById('lastUpdateText').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+        const sbsmNote = (!state.isSimulated && state.sbsmStatus)
+          ? ` • Estação real SBSM (${state.sbsmStatus.updated_at_br || 'Camobi'})`
+          : '';
+        document.getElementById('lastUpdateText').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}${sbsmNote}`;
 
         // Scan next 48h for upcoming risks per category
         const upcoming = [];
@@ -1174,18 +1253,39 @@
           }
         }
 
+        // Build actual next 24h slice for HUSM PCMCE evaluation & 24h rain accumulation
+        const next24Hours = [];
+        let rain24h = 0;
+        for (let i = curIdx; i < Math.min(hr.time.length, curIdx + 24); i++) {
+          const pr = hr.precipitation[i] || 0;
+          rain24h += pr;
+          next24Hours.push({
+            weather_code: hr.weather_code[i],
+            precipitation: pr,
+            wind_gusts_10m: hr.wind_gusts_10m[i] || 0,
+            temperature_2m: hr.temperature_2m[i] || 0,
+            apparent_temperature: hr.apparent_temperature[i] || 0,
+            cape: hr.cape ? (hr.cape[i] || 0) : 0
+          });
+        }
+
         // Update 4 Metric Cards
         document.getElementById('valRain').textContent = cur.precipitation.toFixed(1);
-        document.getElementById('descStorm').textContent = `Condição: ${describeWMO(cur.weather_code)}`;
+        const stormCondLabel = (!state.isSimulated && state.sbsmStatus && state.sbsmStatus.condition_pt)
+          ? state.sbsmStatus.condition_pt
+          : describeWMO(cur.weather_code);
+        document.getElementById('descStorm').textContent = `${stormCondLabel} • Acum. 24h: ${rain24h.toFixed(1)} mm`;
         document.getElementById('limRainDisplay').textContent = `${th.rain} mm/h`;
         document.getElementById('nextStormRisk').textContent = firstStorm ? `Previsto ${formatShortTime(firstStorm)}` : 'Sem risco (48h)';
-        styleCard('cardStorm', 'badgeStorm', evalNow.stormActive, 'ALERTA', 'Normal');
+        styleCard('cardStorm', 'badgeStorm', evalNow.stormActive || rain24h >= 100, rain24h >= 250 ? 'ACUMULADO 24H' : 'ALERTA', 'Normal');
 
         document.getElementById('valCape').textContent = Math.round(curCape);
-        document.getElementById('descHail').textContent = [96, 99].includes(cur.weather_code) ? 'Código granizo ativo!' : 'Sem granizo imediato';
+        document.getElementById('descHail').textContent = [96, 99].includes(cur.weather_code)
+          ? 'Código granizo ativo!'
+          : (evalNow.hailWatch ? 'Atmosfera muito instável (pré-tempestade)' : 'Sem granizo imediato');
         document.getElementById('limCapeDisplay').textContent = `${th.cape} J/kg`;
         document.getElementById('nextHailRisk').textContent = firstHail ? `Previsto ${formatShortTime(firstHail)}` : 'Sem risco (48h)';
-        styleCard('cardHail', 'badgeHail', evalNow.hailActive, 'RISCO ALTO', 'Baixo');
+        styleCard('cardHail', 'badgeHail', evalNow.hailActive ? 'critical' : (evalNow.hailWatch ? 'attention' : false), evalNow.hailActive ? 'RISCO ALTO' : 'INSTÁVEL', 'Baixo');
 
         document.getElementById('valGust').textContent = Math.round(cur.wind_gusts_10m);
         document.getElementById('descWind').textContent = `Vento médio: ${Math.round(cur.wind_speed_10m)} km/h`;
@@ -1197,19 +1297,7 @@
         document.getElementById('descHeat').textContent = `Sensação: ${cur.apparent_temperature.toFixed(1)} °C • Umidade: ${cur.relative_humidity_2m}%`;
         document.getElementById('limTempDisplay').textContent = `${th.temp} °C`;
         document.getElementById('nextHeatRisk').textContent = firstHeat ? `Previsto ${formatShortTime(firstHeat)}` : 'Sem pico (48h)';
-        styleCard('cardHeat', 'badgeHeat', evalNow.heatActive, 'CALOR EXTREMO', 'Normal');
-
-        // Build actual next 24h slice for HUSM PCMCE evaluation
-        const next24Hours = [];
-        for (let i = curIdx; i < Math.min(hr.time.length, curIdx + 24); i++) {
-          next24Hours.push({
-            weather_code: hr.weather_code[i],
-            precipitation: hr.precipitation[i] || 0,
-            wind_gusts_10m: hr.wind_gusts_10m[i] || 0,
-            temperature_2m: hr.temperature_2m[i] || 0,
-            apparent_temperature: hr.apparent_temperature[i] || 0
-          });
-        }
+        styleCard('cardHeat', 'badgeHeat', evalNow.heatSevere ? 'critical' : (evalNow.heatActive ? 'attention' : false), evalNow.heatSevere ? 'CALOR SEVERO' : 'CALOR EXTREMO', 'Normal');
 
         // Evaluate HUSM PCMCE Stages
         evaluateHusmStages(currentPoint, next24Hours);
@@ -1242,7 +1330,11 @@
       function styleCard(cardId, badgeId, isAlert, alertLabel, okLabel) {
         const card = document.getElementById(cardId);
         const badge = document.getElementById(badgeId);
-        if (isAlert) {
+        if (isAlert === 'attention') {
+          card.className = 'rounded-2xl border border-amber-500/50 bg-amber-950/30 p-4 flex flex-col justify-between gap-3 transition';
+          badge.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/25 text-amber-200';
+          badge.textContent = alertLabel;
+        } else if (isAlert) {
           card.className = 'rounded-2xl border border-rose-500/60 bg-rose-950/35 p-4 flex flex-col justify-between gap-3 transition';
           badge.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/25 text-rose-200';
           badge.textContent = alertLabel;
@@ -1671,6 +1763,30 @@
         document.getElementById('radarTimeBadge').textContent = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
       }
 
+      document.getElementById('btnSourceWindy').addEventListener('click', () => {
+        stopRadarAnim();
+        document.getElementById('windyContainer').classList.remove('hidden');
+        document.getElementById('radarMap').classList.add('hidden');
+        document.getElementById('rainViewerControls').classList.add('hidden');
+        document.getElementById('rainViewerControls').classList.remove('flex');
+        document.getElementById('rainViewerOpacityWrap').classList.add('hidden');
+        document.getElementById('rainViewerOpacityWrap').classList.remove('flex');
+        document.getElementById('btnSourceWindy').className = 'px-3 py-1.5 rounded-md text-xs font-semibold bg-sky-600 text-white transition cursor-pointer';
+        document.getElementById('btnSourceRainViewer').className = 'px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-slate-200 transition cursor-pointer';
+      });
+
+      document.getElementById('btnSourceRainViewer').addEventListener('click', () => {
+        document.getElementById('windyContainer').classList.add('hidden');
+        document.getElementById('radarMap').classList.remove('hidden');
+        document.getElementById('rainViewerControls').classList.remove('hidden');
+        document.getElementById('rainViewerControls').classList.add('flex');
+        document.getElementById('rainViewerOpacityWrap').classList.remove('hidden');
+        document.getElementById('rainViewerOpacityWrap').classList.add('flex');
+        document.getElementById('btnSourceRainViewer').className = 'px-3 py-1.5 rounded-md text-xs font-semibold bg-sky-600 text-white transition cursor-pointer';
+        document.getElementById('btnSourceWindy').className = 'px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-slate-200 transition cursor-pointer';
+        initRadarMap();
+      });
+
       document.getElementById('btnRadarPrev').addEventListener('click', () => {
         stopRadarAnim();
         showRadarFrame(radarState.currentIdx - 1);
@@ -1727,16 +1843,19 @@
         const hasHailCode = [96, 99].includes(cur.weather_code) || next24.some(x => [96, 99].includes(x.weather_code));
         const maxTemp = Math.max(cur.temperature_2m || 0, cur.apparent_temperature || 0, ...next24.map(x => x.temperature_2m || 0));
 
+        const rain24h = next24.reduce((sum, x) => sum + (x.precipitation || 0), 0);
+        const maxCape = Math.max(cur.cape || 0, ...next24.map(x => x.cape || 0));
+
         // A7 Wind/Hail
         let a7 = 'Normalidade';
         if (hasHailCode) a7 = 'Emergência';
         else if (maxGust > 80) a7 = 'Alerta';
-        else if (maxGust >= 60) a7 = 'Mobilização';
+        else if (maxGust >= 60 || (maxCape >= 2500 && rain24h > 2)) a7 = 'Mobilização';
 
-        // A4 Rain
+        // A4 Rain (mm/h ou acumulado 24h conforme Quadro 11 PCMCE)
         let a4 = 'Normalidade';
-        if (maxRain >= 60) a4 = 'Alerta';
-        else if (maxRain >= 30) a4 = 'Mobilização';
+        if (maxRain >= 60 || rain24h >= 250) a4 = 'Alerta';
+        else if (maxRain >= 30 || rain24h >= 100) a4 = 'Mobilização';
 
         // A3 Heat (proxy when >= 34°C or >= 38°C)
         let a3 = 'Normalidade';
