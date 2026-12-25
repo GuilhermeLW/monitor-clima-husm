@@ -1,0 +1,22 @@
+{
+  "updated_at_iso": "2026-12-25T13:04:40.119357-03:00",
+  "updated_at_br": "25/12 12:05",
+  "station": "SBSM",
+  "station_name": "Base Aérea de Santa Maria (Camobi)",
+  "available": true,
+  "raw_metar": "METAR SBSM 251505Z 20015G26KT 1500 R11/P2000N R29/P2000N +TSRA SCT010 SCT035 FEW040CB BKN080 23/22 Q1011 RETS",
+  "obs_time_iso": "2026-12-25T15:05:00.000Z",
+  "temp_c": 23.0,
+  "dewp_c": 22.0,
+  "humidity_pct": 94.1,
+  "apparent_c": 22.3,
+  "wind_kmh": 27.8,
+  "gust_kmh": 48.2,
+  "wx_string": "+TSRA",
+  "has_thunder": true,
+  "has_hail": false,
+  "has_rain": true,
+  "heavy_rain": true,
+  "estimated_rain_mmh": 35.0,
+  "condition_pt": "Tempestade forte com chuva (SBSM)"
+}
