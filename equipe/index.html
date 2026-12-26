@@ -626,7 +626,7 @@
         { key: 'emergencia', label: 'Emergência', badgeCls: 'bg-rose-500/30 text-rose-100', cardCls: 'border-rose-500/70 bg-rose-950/45', iconCls: 'bg-rose-500/25 border-rose-500/50 text-rose-300 alert-pulse', icon: 'siren', action: 'EMERGÊNCIA CLIMÁTICA (Granizo/Tempestade Extrema): acionar comando de incidente HUSM, proteger áreas críticas e interface PAE se houver impacto interno.' }
       ];
 
-      function evaluateUnifiedPoint(pt, th, rain24h = 0) {
+      function evaluateUnifiedPoint(pt, th, rain24h = 0, isRealSbsmHail = false) {
         const rain = Number(pt.precipitation || 0);
         const wmo = Number(pt.weather_code || 0);
         const cape = Number(pt.cape || 0);
@@ -636,54 +636,87 @@
 
         const isThunder = [95, 96, 97, 99].includes(wmo);
         const isHailCode = [96, 99].includes(wmo);
+        const hasStormEnergy = (rain >= 10 || cape >= th.cape || gust >= th.wind);
 
         let rainStage = 0, hailStage = 0, windStage = 0, heatStage = 0;
-        const reasons = [];
+        const taggedReasons = [];
+        const addReason = (stage, text) => taggedReasons.push({ stage, text });
 
-        // 1. Chuva (A4)
-        if (rain >= 60 || rain24h >= 250 || isThunder) {
+        // 1. Chuva / Temporal (A4)
+        if (rain >= 60 || rain24h >= 250) {
           rainStage = 2;
-          reasons.push(rain24h >= 250 ? `Acumulado 24h crítico (${rain24h.toFixed(0)} mm)` : `Chuva/Temporal intenso (${rain.toFixed(1)} mm/h)`);
+          addReason(2, rain24h >= 250 ? `Acumulado 24h crítico (${rain24h.toFixed(0)} mm)` : `Chuva extrema (${rain.toFixed(1)} mm/h)`);
         } else if (rain >= th.rain || rain24h >= 100) {
           rainStage = 1;
-          reasons.push(rain24h >= 100 ? `Acumulado 24h elevado (${rain24h.toFixed(0)} mm)` : `Chuva forte (${rain.toFixed(1)} mm/h)`);
+          addReason(1, rain24h >= 100 ? `Acumulado 24h elevado (${rain24h.toFixed(0)} mm)` : `Chuva forte (${rain.toFixed(1)} mm/h)`);
+        } else if ([95, 97].includes(wmo)) {
+          if (hasStormEnergy) {
+            rainStage = 2;
+            addReason(2, `Tempestade com raios (${rain.toFixed(1)} mm/h, WMO ${wmo})`);
+          } else {
+            rainStage = 1;
+            addReason(1, `Pancada com trovoadas (${rain.toFixed(1)} mm/h, WMO ${wmo})`);
+          }
         }
 
-        // 2. Granizo / Instabilidade (A7)
-        if (isHailCode) {
+        // 2. Granizo / Instabilidade (A7 / L1)
+        if (isRealSbsmHail) {
           hailStage = 3;
-          reasons.push(`Granizo ativo (CAPE ${Math.round(cape)} J/kg)`);
+          addReason(3, 'Granizo confirmado na Base Aérea (SBSM)');
+        } else if (wmo === 99) {
+          if (hasStormEnergy) {
+            hailStage = 3;
+            addReason(3, `Tempestade severa com granizo forte (WMO 99, CAPE ${Math.round(cape)})`);
+          } else {
+            hailStage = 2;
+            addReason(2, `Previsão de granizo forte (WMO 99, ${rain.toFixed(1)} mm/h)`);
+          }
+        } else if (wmo === 96) {
+          if (hasStormEnergy) {
+            hailStage = 2;
+            addReason(2, `Tempestade com granizo leve (WMO 96, CAPE ${Math.round(cape)})`);
+          } else {
+            hailStage = 1;
+            addReason(1, `Possibilidade isolada de granizo fraco (WMO 96, ${rain.toFixed(1)} mm/h)`);
+          }
         } else if (cape >= th.cape && (rain > 0.5 || isThunder || gust >= 40)) {
           hailStage = 2;
-          reasons.push(`Risco alto de granizo (CAPE ${Math.round(cape)} J/kg)`);
+          addReason(2, `Risco alto de granizo (CAPE ${Math.round(cape)} J/kg)`);
         } else if (cape >= 2500) {
           hailStage = 1;
-          reasons.push(`Atmosfera muito instável (CAPE ${Math.round(cape)} J/kg)`);
+          addReason(1, `Atmosfera muito instável (CAPE ${Math.round(cape)} J/kg)`);
         }
 
         // 3. Vento / Rajadas (A7)
         if (gust >= 100) {
           windStage = 3;
-          reasons.push(`Vendaval extremo (${Math.round(gust)} km/h)`);
+          addReason(3, `Vendaval extremo (${Math.round(gust)} km/h)`);
         } else if (gust > 80) {
           windStage = 2;
-          reasons.push(`Rajadas severas (${Math.round(gust)} km/h)`);
+          addReason(2, `Rajadas severas (${Math.round(gust)} km/h)`);
         } else if (gust >= th.wind) {
           windStage = 1;
-          reasons.push(`Rajadas fortes (${Math.round(gust)} km/h)`);
+          addReason(1, `Rajadas fortes (${Math.round(gust)} km/h)`);
         }
 
-        // 4. Calor (A3)
+        // 4. Calor (A3 / B5)
         if (temp >= 37 || app >= 38) {
           heatStage = 2;
-          reasons.push(`Calor severo (${temp.toFixed(1)}°C / sens. ${app.toFixed(1)}°C)`);
+          addReason(2, `Calor severo (${temp.toFixed(1)}°C / sens. ${app.toFixed(1)}°C)`);
         } else if (temp >= th.temp || app >= th.temp) {
           heatStage = 1;
-          reasons.push(`Calor extremo (${temp.toFixed(1)}°C / sens. ${app.toFixed(1)}°C)`);
+          addReason(1, `Calor extremo (${temp.toFixed(1)}°C / sens. ${app.toFixed(1)}°C)`);
         }
 
         let overall = Math.max(rainStage, hailStage, windStage, heatStage);
-        if (rain >= 60 && gust > 80) overall = 3;
+        if (rain >= 60 && gust > 80) {
+          overall = 3;
+          addReason(3, `Tempestade severa combinada (${rain.toFixed(0)} mm/h + ${Math.round(gust)} km/h)`);
+        }
+
+        // Ordenar sempre do motivo mais grave para o menos grave
+        taggedReasons.sort((a, b) => b.stage - a.stage);
+        const reasons = taggedReasons.map(r => r.text);
 
         return { overall, rainStage, hailStage, windStage, heatStage, reasons };
       }
@@ -917,7 +950,8 @@
 
         const rain24h = horizons[0].rainSum;
         const currentPoint = { ...cur, cape: curCape };
-        const evalNow = evaluateUnifiedPoint(currentPoint, th, rain24h);
+        const isRealSbsmHail = Boolean(!state.isSimulated && state.sbsmStatus && state.sbsmStatus.has_hail);
+        const evalNow = evaluateUnifiedPoint(currentPoint, th, rain24h, isRealSbsmHail);
 
         // Unified stage for HUSM = max(AGORA, Próx 24h)
         const husmStage = Math.max(evalNow.overall, horizons[0].worstStage);
