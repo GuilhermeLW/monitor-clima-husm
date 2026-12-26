@@ -13,13 +13,14 @@ LAT = -29.6839
 LON = -53.8069
 IBGE_SM = "4316907"
 
-# Limiares revisados (sincronizados com os painéis web e Quadro 11 PCMCE)
-LIMIAR_CHUVA_MMH = 15.0       # Painel padrão (HUSM Mobilização: 30, Alerta: 60)
-LIMIAR_CHUVA_24H_MOB = 100.0  # HUSM Mobilização 24h
-LIMIAR_CHUVA_24H_ALE = 250.0  # HUSM Alerta 24h
+# Limiares unificados (PCMCE HUSM Quadro 11)
+LIMIAR_CHUVA_MOB = 30.0       # Mobilização horária
+LIMIAR_CHUVA_ALE = 60.0       # Alerta horária
+LIMIAR_CHUVA_24H_MOB = 100.0  # Mobilização 24h
+LIMIAR_CHUVA_24H_ALE = 250.0  # Alerta 24h
 LIMIAR_CAPE_GRANIZO = 1500.0  # Com chuva/trovoada/vento >= 40 km/h
-LIMIAR_CAPE_INSTAVEL = 2500.0 # Atmosfera muito instável (Atenção)
-LIMIAR_VENTO_KMH = 60.0       # HUSM Mobilização (Alerta > 80)
+LIMIAR_CAPE_INSTAVEL = 2500.0 # Atmosfera muito instável (Mobilização)
+LIMIAR_VENTO_KMH = 60.0       # Mobilização (Alerta > 80, Emergência >= 100)
 LIMIAR_TEMP_ATENCAO = 34.0    # Temp ou sensação >= 34°C
 LIMIAR_TEMP_SEVERO = 37.0     # Temp >= 37°C
 LIMIAR_SENS_SEVERO = 38.0     # Sensação >= 38°C
@@ -30,7 +31,7 @@ SIMULAR = os.environ.get("SIMULAR_ALERTA", "false").strip().lower() == "true"
 
 
 def fetch_json(url, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": "MonitorClimaHUSM/2.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "MonitorClimaHUSM/2.1"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         if resp.status == 204:
             return None
@@ -153,7 +154,7 @@ def fetch_open_meteo():
         f"https://api.open-meteo.com/v1/forecast?latitude={LAT}&longitude={LON}"
         "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_gusts_10m"
         "&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_gusts_10m,cape"
-        "&timezone=America%2FSao_Paulo&forecast_days=3"
+        "&timezone=America%2FSao_Paulo&forecast_days=4"
     )
     return fetch_json(url)
 
@@ -173,49 +174,63 @@ def fetch_inmet_sm():
         return []
 
 
-def evaluate_point(rain, wmo, cape, gust, temp, apparent):
-    reasons = []
-    level = "normal"
-
-    def elevate(new_lvl):
-        nonlocal level
-        order = {"normal": 0, "attention": 1, "critical": 2}
-        if order[new_lvl] > order[level]:
-            level = new_lvl
-
+def evaluate_point(rain, wmo, cape, gust, temp, apparent, is_real_sbsm_hail=False):
+    tagged = []
     is_thunder = wmo in (95, 96, 97, 99)
-    is_hail_code = wmo in (96, 99)
+    has_storm_energy = (rain >= 10.0) or (cape >= LIMIAR_CAPE_GRANIZO) or (gust >= LIMIAR_VENTO_KMH)
 
-    # 1. Temporal / Chuva
-    if rain >= LIMIAR_CHUVA_MMH or is_thunder:
-        if rain >= LIMIAR_CHUVA_MMH * 1.5 or is_thunder:
-            elevate("critical")
+    # 1. Chuva / Temporal (A4)
+    if rain >= LIMIAR_CHUVA_ALE:
+        tagged.append((2, f"Chuva extrema ({rain:.1f} mm/h)"))
+    elif rain >= LIMIAR_CHUVA_MOB:
+        tagged.append((1, f"Chuva forte ({rain:.1f} mm/h)"))
+    elif wmo in (95, 97):
+        if has_storm_energy:
+            tagged.append((2, f"Tempestade com raios ({rain:.1f} mm/h, WMO {wmo})"))
         else:
-            elevate("attention")
-        reasons.append(f"Chuva/Temporal ({rain:.1f} mm/h)")
+            tagged.append((1, f"Pancada com trovoadas ({rain:.1f} mm/h, WMO {wmo})"))
 
-    # 2. Granizo / Instabilidade CAPE
-    if is_hail_code or (cape >= LIMIAR_CAPE_GRANIZO and (rain > 0.5 or is_thunder or gust >= 40)):
-        elevate("critical")
-        reasons.append(f"Risco de granizo (CAPE {int(cape)} J/kg)")
+    # 2. Granizo / Instabilidade CAPE (A7 / L1)
+    if is_real_sbsm_hail:
+        tagged.append((3, "Granizo confirmado na Base Aérea (SBSM)"))
+    elif wmo == 99:
+        if has_storm_energy:
+            tagged.append((3, f"Tempestade severa com granizo forte (WMO 99, CAPE {int(cape)})"))
+        else:
+            tagged.append((2, f"Previsão de granizo forte (WMO 99, {rain:.1f} mm/h)"))
+    elif wmo == 96:
+        if has_storm_energy:
+            tagged.append((2, f"Tempestade com granizo leve (WMO 96, CAPE {int(cape)})"))
+        else:
+            tagged.append((1, f"Possibilidade isolada de granizo fraco (WMO 96, {rain:.1f} mm/h)"))
+    elif cape >= LIMIAR_CAPE_GRANIZO and (rain > 0.5 or is_thunder or gust >= 40.0):
+        tagged.append((2, f"Risco alto de granizo (CAPE {int(cape)} J/kg)"))
     elif cape >= LIMIAR_CAPE_INSTAVEL:
-        elevate("attention")
-        reasons.append(f"Atmosfera muito instável (CAPE {int(cape)} J/kg)")
+        tagged.append((1, f"Atmosfera muito instável (CAPE {int(cape)} J/kg)"))
 
-    # 3. Vento / Rajadas
-    if gust >= LIMIAR_VENTO_KMH:
-        elevate("critical" if gust >= LIMIAR_VENTO_KMH + 15 else "attention")
-        reasons.append(f"Rajadas de vento ({int(gust)} km/h)")
+    # 3. Vento / Rajadas (A7)
+    if gust >= 100.0:
+        tagged.append((3, f"Vendaval extremo ({int(gust)} km/h)"))
+    elif gust > 80.0:
+        tagged.append((2, f"Rajadas severas ({int(gust)} km/h)"))
+    elif gust >= LIMIAR_VENTO_KMH:
+        tagged.append((1, f"Rajadas fortes ({int(gust)} km/h)"))
 
-    # 4. Calor Extremo
+    # 4. Calor Extremo (A3)
     if temp >= LIMIAR_TEMP_SEVERO or apparent >= LIMIAR_SENS_SEVERO:
-        elevate("critical")
-        reasons.append(f"Calor severo ({temp:.1f}°C / sensação {apparent:.1f}°C)")
+        tagged.append((2, f"Calor severo ({temp:.1f}°C / sensação {apparent:.1f}°C)"))
     elif temp >= LIMIAR_TEMP_ATENCAO or apparent >= LIMIAR_TEMP_ATENCAO:
-        elevate("attention")
-        reasons.append(f"Calor extremo ({temp:.1f}°C / sensação {apparent:.1f}°C)")
+        tagged.append((1, f"Calor extremo ({temp:.1f}°C / sensação {apparent:.1f}°C)"))
 
-    return level, reasons
+    # 5. Tempestade composta extrema
+    if rain >= LIMIAR_CHUVA_ALE and gust > 80.0:
+        tagged.append((3, f"Tempestade severa combinada ({rain:.0f} mm/h + {int(gust)} km/h)"))
+
+    if not tagged:
+        return 0, []
+
+    tagged.sort(key=lambda x: x[0], reverse=True)
+    return tagged[0][0], [text for _, text in tagged]
 
 
 def send_telegram(text):
@@ -258,7 +273,6 @@ def main():
     cur = om["current"]
     hr = om["hourly"]
 
-    # Índice da hora atual no Open-Meteo
     cur_prefix = now_br.strftime("%Y-%m-%dT%H")
     cur_idx = 0
     for i, t in enumerate(hr["time"]):
@@ -275,6 +289,7 @@ def main():
     gust = sbsm["gust_kmh"] if sbsm.get("available") and sbsm.get("gust_kmh") is not None else float(cur["wind_gusts_10m"])
     rain = float(cur["precipitation"] or 0.0)
     wmo = int(cur["weather_code"] or 0)
+    is_real_sbsm_hail = bool(sbsm.get("available") and sbsm.get("has_hail"))
 
     if sbsm.get("available"):
         if sbsm.get("has_hail"):
@@ -290,21 +305,20 @@ def main():
             wmo = 63
             rain = max(rain, float(sbsm.get("estimated_rain_mmh") or 10.0))
 
-    level_now, reasons_now = evaluate_point(rain, wmo, cur_cape, gust, temp, apparent)
+    stage_now, reasons_now = evaluate_point(rain, wmo, cur_cape, gust, temp, apparent, is_real_sbsm_hail)
     if rain24h >= LIMIAR_CHUVA_24H_ALE:
-        level_now = "critical"
-        reasons_now.append(f"Acumulado 24h crítico ({rain24h:.1f} mm)")
+        stage_now = max(stage_now, 2)
+        reasons_now.insert(0, f"Acumulado 24h crítico ({rain24h:.1f} mm)")
     elif rain24h >= LIMIAR_CHUVA_24H_MOB:
-        if level_now == "normal":
-            level_now = "attention"
+        stage_now = max(stage_now, 1)
         reasons_now.append(f"Acumulado 24h elevado ({rain24h:.1f} mm)")
 
     inmet_alerts = fetch_inmet_sm()
 
-    # Janelas de risco nas próximas 72h
+    # Janelas de risco nas próximas 72h (somente Mobilização/Alerta/Emergência)
     upcoming = []
     for i in range(cur_idx + 1, min(len(hr["time"]), cur_idx + 72)):
-        lv, rsn = evaluate_point(
+        st, rsn = evaluate_point(
             float(hr["precipitation"][i] or 0.0),
             int(hr["weather_code"][i] or 0),
             float(hr["cape"][i] or 0.0),
@@ -312,19 +326,20 @@ def main():
             float(hr["temperature_2m"][i] or 0.0),
             float(hr["apparent_temperature"][i] or 0.0),
         )
-        if rsn:
-            upcoming.append((hr["time"][i], lv, rsn))
+        if st > 0 and rsn:
+            upcoming.append((hr["time"][i], st, rsn[0]))
 
-    if level_now == "normal" and not inmet_alerts and not upcoming:
-        print("[OK] Condições normais em Santa Maria. Nenhum alerta enviado.")
+    if stage_now == 0 and not inmet_alerts and not upcoming:
+        print("[OK] Normalidade em Santa Maria. Nenhum alerta enviado.")
         return
 
-    icon = "🚨" if level_now == "critical" else ("⚠️" if level_now == "attention" else "📅")
-    titulo = (
-        "ALERTA SEVERO — Santa Maria / HUSM"
-        if level_now == "critical"
-        else ("ESTADO DE ATENÇÃO — Santa Maria / HUSM" if level_now == "attention" else "AVISO PREVENTIVO (72h) — Santa Maria / HUSM")
-    )
+    stage_titles = {
+        3: ("🚨", "EMERGÊNCIA CLIMÁTICA — Santa Maria / HUSM"),
+        2: ("⚠️", "ESTÁGIO DE ALERTA — Santa Maria / HUSM"),
+        1: ("🟡", "ESTÁGIO DE MOBILIZAÇÃO — Santa Maria / HUSM"),
+        0: ("📅", "AVISO PREVENTIVO (72h) — Santa Maria / HUSM"),
+    }
+    icon, titulo = stage_titles[stage_now]
     fonte_txt = f"SBSM Camobi ({sbsm['updated_at_br']}) + Open-Meteo" if sbsm.get("available") else "Open-Meteo"
 
     lines = [
@@ -350,10 +365,11 @@ def main():
         lines.append("")
 
     if upcoming:
+        stage_names = {1: "Mobilização", 2: "Alerta", 3: "Emergência"}
         lines.append("⏳ <b>Próximas janelas de risco (72h):</b>")
-        for ts, lv, rsn in upcoming[:4]:
+        for ts, st, rsn in upcoming[:4]:
             dt_str = ts[8:10] + "/" + ts[5:7] + " " + ts[11:16]
-            lines.append(f"• {dt_str}: {', '.join(rsn)}")
+            lines.append(f"• {dt_str} ({stage_names[st]}): {rsn}")
         lines.append("")
 
     lines.append("🔗 <a href='https://guilhermelw.github.io/monitor-clima-husm/equipe/'>Painel Equipe HUSM</a> | <a href='https://defesacivil.rs.gov.br/como-receber-os'>Defesa Civil SMS 40199</a>")
